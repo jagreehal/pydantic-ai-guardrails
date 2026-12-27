@@ -7,7 +7,7 @@ Every guardrail is a capability class. Import it from `pydantic_ai_guardrails` a
 
 ## Input
 
-Run in `before_run`, before the model is called. Fail with `InputBlocked`, or log with `on_fail='warn'`.
+Check the prompt in `before_run`, before the model is called. Fail with `InputBlocked`, or log with `on_fail='warn'`.
 
 | Guardrail | Blocks when |
 |-----------|-------------|

@@ -10,7 +10,7 @@ Import everything from `pydantic_ai_guardrails` unless noted. Every guardrail is
 | Stage | Hook | Used by |
 |-------|------|---------|
 | Before the run | `before_run` | input guardrails |
-| Before each model request | `before_model_request` | `LimitCost` |
+| Before each model request | `before_model_request` | `LimitCost`, `DetectPromptInjection` with `'tool_results'` in `scan` |
 | Around each model request | `wrap_model_request` | `AsyncGuardrail` |
 | Tool preparation | `prepare_tools` | `RestrictTools` |
 | Before a tool runs | `before_tool_execute` | `RestrictTools`, `ValidateToolArgs` |
@@ -23,7 +23,8 @@ Import everything from `pydantic_ai_guardrails` unless noted. Every guardrail is
 ```python
 DetectPII(types=('email', 'phone', 'ssn', 'credit_card', 'ip_address'), backend='regex', score_threshold=0.5, on_fail='raise')
 DetectPromptInjection(sensitivity='medium', extra_patterns=(), backend='regex',
-                      model='protectai/deberta-v3-base-prompt-injection-v2', threshold=0.5, on_fail='raise')
+                      model='protectai/deberta-v3-base-prompt-injection-v2', threshold=0.5,
+                      granularity='sentence', on_fail='raise', scan=('prompt',))
 DetectToxicity(categories=('profanity', 'hate_speech', 'threats', 'personal_attacks'), backend='regex', threshold=0.5, on_fail='raise')
 BlockKeywords(keywords, case_sensitive=False, whole_words=False, regex=False, on_fail='raise')
 LimitInputLength(max_chars=None, max_tokens=None, tokenizer='cl100k_base', on_fail='raise')

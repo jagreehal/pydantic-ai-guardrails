@@ -80,7 +80,7 @@ class RestrictTools(GuardrailCapability):
         gated = _matches(name, self.require_approval)
         if not hidden and not gated:
             return args
-        with guardrail_span(self.name, ctx) as span:
+        with guardrail_span(self.name, ctx, target='tool_call', tool_name=name) as span:
             if hidden:
                 span.record('retry', f'tool {name!r} is not available')
                 raise ModelRetry(f'tool {name!r} is not available')
@@ -126,7 +126,7 @@ class ValidateToolArgs(GuardrailCapability):
         if self.tools is not None and not _matches(call.tool_name, self.tools):
             return args
         assert self.check is not None
-        with guardrail_span(self.name, ctx) as span:
+        with guardrail_span(self.name, ctx, target='tool_call', tool_name=call.tool_name) as span:
             reason = await maybe_await(self.check(call.tool_name, args))
             if reason is not None:
                 span.record('retry', reason)

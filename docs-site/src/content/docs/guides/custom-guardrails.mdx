@@ -49,6 +49,14 @@ Pass exactly one of `guard` or `context_guard`. Either can be sync or async.
 | `'some reason'` | Fail with that reason |
 | `(passed, reason)` | Explicit result |
 
+Return `Violation(reason, categories)` in place of a string to name what you found. Categories go on the [span and audit record](../../integrations/opentelemetry/) while the reason stays private:
+
+```python
+from pydantic_ai_guardrails import InputGuardrail, Violation
+
+InputGuardrail(guard=lambda text: Violation(f'mentions {text!r}', ['competitor']) if 'acme' in text.lower() else None)
+```
+
 For output guardrails, `output` is the agent's output value: a `str` for text agents, or your model instance when you set `output_type`.
 
 ## 2. Use the run context

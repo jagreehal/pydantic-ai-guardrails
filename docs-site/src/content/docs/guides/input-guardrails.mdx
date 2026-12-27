@@ -3,7 +3,7 @@ title: Input Guardrails
 description: Validate prompts before they reach the model
 ---
 
-Input guardrails run in the `before_run` hook, before the first model request. A failing check stops the run, so a blocked prompt costs no tokens.
+Input guardrails run in the `before_run` hook, before the first model request. A failing check stops the run, so a blocked prompt costs no tokens. `DetectPromptInjection(scan=['prompt', 'tool_results'])` also checks tool results before each later request. Messages your own code adds mid-run with `enqueue` are not checked, so check those before you queue them.
 
 ```python
 from pydantic_ai import Agent
@@ -30,6 +30,8 @@ try:
 except InputBlocked as e:
     print(f'{e.guardrail}: {e.reason}')  # DetectPII: detected PII: email
 ```
+
+Text files in the prompt are checked too. Without a prompt argument, the run answers the end of `message_history`, so the unanswered prompts there are checked. Pass history that comes from a client through Pydantic AI's `sanitize_messages` first, because a client can otherwise claim to be the system. When you do pass a prompt, only that prompt is checked. In a custom guard, read the text you are given and not `ctx.prompt`, which is `None` for a run without a prompt argument.
 
 Input guardrails run in list order and the first failure stops the run. Put cheap checks first.
 

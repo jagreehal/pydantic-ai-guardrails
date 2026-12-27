@@ -9,6 +9,8 @@ Skipped unless the backend's extra is installed. First run downloads models
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 
 import pytest
 
@@ -70,10 +72,18 @@ async def test_transformers_classifies_injection() -> None:
 async def test_transformers_window_granularity_tolerates_code() -> None:
     pytest.importorskip('transformers')
     pytest.importorskip('torch')
-    import json
-
     code_heavy = json.__doc__ or ''  # doctest snippets the classifier flags sentence by sentence
     sentence = DetectPromptInjection(backend='transformers', sensitivity='low')
     window = DetectPromptInjection(backend='transformers', sensitivity='low', granularity='window')
     assert await sentence.check(None, code_heavy) is not None  # type: ignore[arg-type]
     assert await window.check(None, code_heavy) is None  # type: ignore[arg-type]
+
+
+async def test_transformers_covers_what_regex_misses() -> None:
+    pytest.importorskip('transformers')
+    pytest.importorskip('torch')
+    corpus = json.loads((Path(__file__).parent / 'corpora' / 'detection.json').read_text(encoding='utf-8'))
+    regex, classifier = DetectPromptInjection(sensitivity='high'), DetectPromptInjection(backend='transformers')
+    for attack in corpus['prompt_injection']['beyond_regex']:
+        assert await regex.check(None, attack) is None, attack  # type: ignore[arg-type]
+        assert await classifier.check(None, attack) is not None, attack  # type: ignore[arg-type]

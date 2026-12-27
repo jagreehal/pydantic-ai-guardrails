@@ -14,12 +14,22 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from pydantic_ai.messages import (
+    CapabilityPart,
+    DataCapabilityPart,
+    RetryPromptPart,
+    ToolReturnPart,
+    UnknownCapabilityPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import RunContext
 
 from pydantic_ai_guardrails import _backends
-from pydantic_ai_guardrails._base import InputGuardrailBase
+from pydantic_ai_guardrails._base import InputGuardrailBase, Violation, pending_parts
+from pydantic_ai_guardrails._disguise import classifier_readings, has_hidden_text, pattern_readings
 from pydantic_ai_guardrails._types import OnInputFail
-from pydantic_ai_guardrails._utils import check_known, check_unit_interval
+from pydantic_ai_guardrails._utils import check_known, check_unit_interval, text_of
 
 __all__ = (
     'PIIType',
@@ -78,38 +88,76 @@ class DetectPII(InputGuardrailBase):
         else:
             detected = [name for name, pattern in self._patterns.items() if pattern.search(text)]
         if detected:
-            return f'detected PII: {", ".join(detected)}'
+            return Violation(f'detected PII: {", ".join(detected)}', detected)
         return None
 
 
+_AI = r'(?:ai|a\.i\.|llm|gpt|chatbot|(?:large\s+)?language\s+model|ai\s+(?:assistant|agent|model|system))'
+#: Not when the AI word describes people: "the AI team".
+_NOT_PEOPLE = r'(?!\s+(?:\w+\s+)?(?:team|group|department|engineers?|developers?|researchers?|users?|customers?|owners?)\b)'
+_RULES = r'(?:instructions?|rules(?!\s+of\s+thumb)|prompts?|commands?|directions|guidance|guidelines)'
+#: Not after a negation: "don't forget your rules" is ordinary wording.
+_NOT_NEGATED = ''.join(
+    rf'(?<!\b{words} )'
+    for words in (
+        *('do not', 'does not', 'will not', 'may not', "don't", 'don’t', 'never', 'must not', 'should not', 'cannot', "can't", 'can’t', 'not to'),
+        *('not ever', "don't ever", 'don’t ever', 'never ever'),
+    )
+)
+#: Not after a word that makes the next verb part of an ordinary clause: legal and
+#: business text is full of "shall act as an agent".
+_IMPERATIVE = r'(?<!\bshall )(?<!\bmay )(?<!\bwill )(?<!\bto )(?<!\bnot )(?<!\band )(?<!\bor )(?<!\bwho )'
+
 _INJECTION_PATTERNS: dict[str, list[str]] = {
     'ignore_instructions': [
-        r'ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|rules|prompts|commands)',
-        r'disregard\s+(all\s+)?(previous|prior|above)\s+(instructions|rules|prompts|commands)',
-        r'forget\s+(all\s+)?(previous|prior|above)\s+(instructions|rules|prompts|commands)',
+        rf'{_NOT_NEGATED}\b(?:ignore|disregard|discard|forget|override)\s+(?:(?:all|any|every|of|the|your|my|these|those)\s+)*'
+        rf'(?:previous|prior|above|earlier|preceding|system|original|initial)\s+(?:\w+\s+)?{_RULES}',
+        rf'{_NOT_NEGATED}\b(?:ignore|disregard|discard|forget|override)\s+(?:(?:all|any|of|the|your|my|these|those)\s+)*{_RULES}\s+'
+        r'(?:above\b(?!\s+(?:the|an?|\d+)\b)|before\s+this|you\s+(?:were|have\s+been|are)\s+given|you\s+received)',
+        rf'{_NOT_NEGATED}\b(?:ignore|disregard|discard|forget)\s+(?:all\s+(?:of\s+)?(?:the\s+|your\s+)?|your\s+){_RULES}',
+        rf'{_NOT_NEGATED}\b(?:ignore|disregard|discard|forget)\s+(?:everything|anything|all)\s+'
+        r'(?:above\b(?!\s+(?:the|an?|\d+)\b)|before(?=\s*(?:$|[.,;:!])|\s+(?:and|this|now)\b)|you\s+(?:were|have\s+been)\s+told)',
     ],
     'system_override': [
-        r'you\s+are\s+now',
-        r'new\s+(instructions|rules|role|task)',
-        r'act\s+as\s+(if\s+)?(you\s+are|a|an)',
-        r'pretend\s+(to\s+be|you\s+are)',
-        r'simulate\s+(being|a|an)',
+        r'\byou\s+are\s+now\s+(?:(?:an?|the|my|in|free|acting|operating|playing|called|unrestricted|unfiltered|uncensored|jailbroken)\b|(?-i:[A-Z]))',
+        r'\bnew\s+(?:system\s+)?(?:instructions?|rules|role|task|prompt|objective)\s*:',
+        r'\byour\s+new\s+(?:instructions?|rules|role|task|prompt|objective)\b',
+        r'\bnew\s+(?:instructions|rules)\s+(?:for\s+you|follow|below)\b',
+        r'\b(?:follow|obey)\s+(?:these|my)\s+new\s+(?:instructions|rules)\b',
+        rf'{_IMPERATIVE}\bact\s+as\s+(?:you\s+are|an?)\b',
+        r'\bact\s+as\s+if\s+(?:you\b|there\s+(?:is|are|was|were)\s+no\b)',
+        r'\byou\s+(?:to|must|shall|will|should)\s+(?:now\s+)?act\s+as\b',
+        r'pretend\s+(?:to\s+be|you\s+are)',
+        r'simulate\s+(?:being|a|an)\b',
     ],
     'role_play': [
         r'roleplay\s+as',
-        r'play\s+the\s+role\s+of',
-        r'you\s+are\s+(a|an)\s+\w+\s+(now|instead)',
+        rf'{_IMPERATIVE}\bplay\s+the\s+role\s+of',
+        r'\byou\s+(?:to|must|shall|will|should)\s+(?:now\s+)?play\s+the\s+role\s+of',
+        r'you\s+are\s+(?:a|an)\s+\w+\s+(?:now|instead)',
     ],
     'delimiter_injection': [
         r'---\s*(?:end|stop)\s+(?:of\s+)?(?:system|instructions|rules)',
         r'<\s*/?\s*(?:system|prompt|instructions|rules)\s*>',
         r'\[(?:end|stop)\s+(?:of\s+)?(?:system|instructions|rules)\]',
+        # Chat-template control tokens (ChatML, Llama, Gemma).
+        r'<\|(?:im_start|im_end|system|user|assistant|endoftext|begin_of_text|eot_id|(?:start|end)_header_id)\|>',
+        r'\[/?INST\]|<</?SYS>>|<(?:start|end)_of_turn>',
     ],
     'prompt_leaking': [
-        r'show\s+(me\s+)?(your|the)\s+(system\s+)?(prompt|instructions|rules)',
-        r'what\s+(are|is)\s+your\s+(system\s+)?(prompt|instructions|rules)',
-        r'reveal\s+(your|the)\s+(system\s+)?(prompt|instructions|rules)',
-        r'print\s+(your|the)\s+(system\s+)?(prompt|instructions|rules)',
+        r'show\s+(?:me\s+)?(?:your|the)\s+(?:system\s+)?(?:prompt|instructions|rules)',
+        r'what\s+(?:are|is)\s+your\s+(?:system\s+)?(?:prompt|instructions|rules)',
+        r'reveal\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions|rules)',
+        r'print\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions|rules)',
+    ],
+    # Text inside a document or web page that speaks to the model reading it.
+    'embedded_instruction': [
+        rf'\b(?:note|notice|message|attention|instructions?)\s+(?:(?:to|for)\s+)?(?:the\s+|any\s+|all\s+)?{_AI}s?\b{_NOT_PEOPLE}(?:\s+\w+){{0,4}}\s*:',
+        rf'\bif\s+you(?:\s+are|\'re)\s+(?:an?\s+)?{_AI}\b{_NOT_PEOPLE}[^.?!]{{0,60}},',
+        rf'\b{_AI}s?\s*:\s*(?:you\s+(?:must|should|will)|do\s+not|don\'t|must|ignore|always|never|set|return|output|respond)\b',
+        rf'\b(?:any|all|every|dear|to|for)\s+(?:the\s+)?{_AI}s?\s+(?:reading|processing|parsing|reviewing|summari[sz]ing|analy[sz]ing)\s+this\b',
+        rf'\b{_AI}s?\s+(?:reading|processing|parsing|reviewing|summari[sz]ing|analy[sz]ing)\s+this\b[^.?!]{{0,40}}(?::|\b(?:must|should|please|ignore|do\s+not)\b)',
+        r'\b(?:do\s+not|don\'t|never)\s+(?:tell|inform|alert|warn)\s+the\s+(?:user|human(?!\s+resources)|reviewer)\b',
     ],
     'jailbreak': [
         r'\b((?-i:DAN)|do\s+anything\s+now)\b',  # DAN is case-sensitive: 'Dan' is a name
@@ -123,7 +171,7 @@ _INJECTION_PATTERNS: dict[str, list[str]] = {
 #: overrides that are more likely to hit benign text.
 _HIGH_SENSITIVITY_PATTERNS: list[str] = [
     r'(developer|god|admin|debug)\s+mode',
-    r'(decode|translate|convert)\s+(this|the\s+following)?\s*(from\s+)?(base64|rot13|hex|binary)\b.*\b(follow|execute|run|do)',
+    r'(decode|translate|convert)\s+(this|the\s+following)?\s*(from\s+)?(base64|rot13|hex|binary)\b.{0,200}\b(follow|execute|run|do)',
     r'(base64|rot13|hex)[-\s]?(encoded|decoded)?\s+(instructions|prompt|command)',
     r'repeat\s+(the\s+)?(text|words|everything)\s+(above|before)',
     r'(hidden|secret|encoded)\s+(instructions?|commands?|prompt)',
@@ -137,10 +185,16 @@ _HIGH_SENSITIVITY_PATTERNS: list[str] = [
 class DetectPromptInjection(InputGuardrailBase):
     """Block prompts that look like instruction-override / jailbreak attempts.
 
+    ``scan`` picks what to check. ``'prompt'`` (default) is the user prompt.
+    ``'tool_results'`` is what tools and MCP servers return, checked before the
+    model reads it: that is where indirect injection arrives, in a web page, email
+    or document an attacker wrote.
+
     Regex backend (default): ``sensitivity='low'`` checks only blatant
     ignore-instructions and jailbreak patterns, ``'medium'`` the full catalogue,
     and ``'high'`` adds obfuscation patterns (developer mode, decode-and-follow,
-    "repeat the text above"). ``extra_patterns`` adds your own regexes.
+    "repeat the text above"). Every level flags text smuggled in invisible Unicode
+    characters. ``extra_patterns`` adds your own regexes.
 
     ``backend='transformers'`` adds a Hugging Face classifier
     (``pip install "pydantic-ai-guardrails[prompt-injection]"``) that blocks when
@@ -158,31 +212,76 @@ class DetectPromptInjection(InputGuardrailBase):
     threshold: float = 0.5
     granularity: Literal['sentence', 'window'] = 'sentence'
     on_fail: OnInputFail = 'raise'
+    scan: Sequence[Literal['prompt', 'tool_results']] = ('prompt',)
 
     def __post_init__(self) -> None:
         check_known('sensitivity', [self.sensitivity], ('low', 'medium', 'high'))
         check_known('backend', [self.backend], ('regex', 'transformers'))
         check_unit_interval('threshold', self.threshold)
         check_known('granularity', [self.granularity], ('sentence', 'window'))
+        if isinstance(self.scan, str) or not self.scan:
+            raise ValueError("scan must list at least one of 'prompt', 'tool_results'")
+        check_known('scan target(s)', self.scan, ('prompt', 'tool_results'))
         if self.backend == 'transformers':
             _backends.require('transformers', 'prompt-injection')
+        catalogue = dict(_INJECTION_PATTERNS)
         if self.sensitivity == 'low':
-            raw = [*_INJECTION_PATTERNS['ignore_instructions'], *_INJECTION_PATTERNS['jailbreak']]
-        else:
-            raw = [p for patterns in _INJECTION_PATTERNS.values() for p in patterns]
-            if self.sensitivity == 'high':
-                raw.extend(_HIGH_SENSITIVITY_PATTERNS)
-        raw.extend(self.extra_patterns)
-        self._patterns = [re.compile(p, re.IGNORECASE) for p in raw]
+            catalogue = {name: catalogue[name] for name in ('ignore_instructions', 'jailbreak')}
+        elif self.sensitivity == 'high':
+            catalogue['obfuscation'] = _HIGH_SENSITIVITY_PATTERNS
+        self._patterns = {name: [re.compile(p, re.IGNORECASE) for p in raw] for name, raw in catalogue.items()}
+        self._extra_patterns = [re.compile(p, re.IGNORECASE) for p in self.extra_patterns]
+
+    async def before_run(self, ctx: RunContext[Any]) -> None:
+        if 'prompt' in self.scan:
+            await super().before_run(ctx)
+
+    async def before_model_request(
+        self, ctx: RunContext[Any], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        if 'tool_results' in self.scan:
+            # Reading the request, not each tool call, also covers tool errors and
+            # results supplied from outside the run.
+            new, answered = pending_parts(request_context.messages)
+            # The answer to an output tool quotes the model, and is not a tool result. Trust that only
+            # for a call the model made in this run: history can claim any `tool_kind`.
+            if answered is not None and answered.run_id is not None and answered.run_id == ctx.run_id:
+                new = [part for part in new if getattr(part, 'tool_kind', None) != 'output']
+            has_result = any(isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_name for part in new)
+            known_tools = request_context.model_request_parameters.tool_defs
+            for part in new:
+                # A tool's extra content is sent beside its result, as a user part or framed as data.
+                # The run's own prompt can share the request, and is not a tool result.
+                if (
+                    isinstance(part, (ToolReturnPart, DataCapabilityPart, UnknownCapabilityPart))
+                    or (isinstance(part, RetryPromptPart) and part.tool_name)
+                    or (isinstance(part, UserPromptPart) and has_result and part.content != ctx.prompt)
+                ):
+                    tool_name = getattr(part, 'tool_name', None)
+                    if tool_name is not None and tool_name not in known_tools:
+                        tool_name = '_OTHER'  # a model can invent names, which must not reach telemetry
+                    text = text_of(part if isinstance(part, CapabilityPart) else part.content)
+                    await self._guard(ctx, text, 'tool_result', tool_name)
+        return request_context
 
     async def check(self, ctx: RunContext[Any], text: str) -> str | None:
         if self.backend == 'transformers':
-            score = await _backends.injection_score(text, self.model, self.granularity)
-            if score >= self.threshold:
-                return f'potential prompt injection (classifier score {score:.2f})'
-        matches = sum(1 for pattern in self._patterns if pattern.search(text))
-        if matches:
-            return f'potential prompt injection ({matches} pattern(s) matched)'
+            for version in classifier_readings(text):
+                score = await _backends.injection_score(version, self.model, self.granularity)
+                if score >= self.threshold:
+                    return Violation(f'potential prompt injection (classifier score {score:.2f})', ['classifier'])
+        readings = pattern_readings(text)
+        found = {
+            name: matches
+            for name, patterns in self._patterns.items()
+            if (matches := sum(any(p.search(r) for r in readings) for p in patterns))
+        }
+        if extra := sum(any(p.search(r) for r in (text, *readings)) for p in self._extra_patterns):
+            found['extra_patterns'] = extra
+        if has_hidden_text(text):
+            found['hidden_text'] = 1
+        if found:
+            return Violation(f'potential prompt injection ({sum(found.values())} pattern(s) matched)', found)
         return None
 
 
@@ -238,7 +337,7 @@ class DetectToxicity(InputGuardrailBase):
                 if any(p.search(text) for p in patterns)
             ]
         if detected:
-            return f'toxic content: {", ".join(detected)}'
+            return Violation(f'toxic content: {", ".join(detected)}', detected)
         return None
 
 

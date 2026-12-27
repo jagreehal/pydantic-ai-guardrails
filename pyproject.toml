@@ -31,7 +31,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pydantic-ai>=2.66.0",
+    "pydantic-ai>=2.84.0",
     "typing-extensions>=4.16.0",
     "anyio>=4.16.0",
 ]
@@ -49,12 +49,13 @@ Issues = "https://github.com/jagreehal/pydantic-ai-guardrails/issues"
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2.0",
-    "pytest-asyncio>=1.4.1",
+    "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
-    "ruff>=0.17.4",
-    "mypy>=2.4.1",
-    "types-PyYAML>=6.0.12",
-    "types-jsonschema>=4.25.1",
+    "hypothesis>=6.179.0",
+    "ruff>=0.17.8",
+    "mypy>=2.5.0",
+    "types-PyYAML>=6.0.12.20261226",
+    "types-jsonschema>=4.26.0.20261224",
 ]
 # Optional ML backends: DetectPII(backend='presidio')
 pii-detection = [
@@ -67,7 +68,7 @@ toxicity-detection = [
 ]
 # DetectPromptInjection(backend='transformers')
 prompt-injection = [
-    "transformers[torch]>=5.22.2",
+    "transformers[torch]>=5.27.1",
 ]
 # pydantic_ai_guardrails.adapters. llm-guard pins its own transformers and
 # presidio versions and supports Python < 3.13, so it stays out of `all`.
@@ -75,27 +76,28 @@ llm-guard = [
     "llm-guard>=0.3.16; python_version < '3.13'",
 ]
 openai = [
-    "openai>=1.50.0",
+    "openai>=3.76.1",
 ]
 # Full JSON Schema validation in ValidateJson(schema=...)
 json-schema = [
-    "jsonschema>=4.25.1",
+    "jsonschema>=4.26.0",
 ]
 # YAML config files in load_config()
 yaml = [
-    "pyyaml>=6.0.3",
+    "pyyaml>=6.0.5",
 ]
 # Exact token counts in LimitInputLength(max_tokens=...)
 tokens = [
     "tiktoken>=0.14.0",
 ]
 # Guardrail spans use opentelemetry-api (already a pydantic-ai dependency);
-# this extra adds the SDK to export them. Logfire users don't need it.
+# this extra adds the SDK to export them. Logfire users don't need it. The floor
+# stays a minor version back so it installs next to packages that cap the SDK.
 telemetry = [
-    "opentelemetry-sdk>=1.45.2",
+    "opentelemetry-sdk>=1.45.3",
 ]
 evals = [
-    "pydantic-evals>=2.66.0",
+    "pydantic-evals>=2.84.0",
 ]
 all = [
     "pydantic-ai-guardrails[pii-detection,toxicity-detection,prompt-injection,openai,json-schema,yaml,tokens,telemetry,evals]",

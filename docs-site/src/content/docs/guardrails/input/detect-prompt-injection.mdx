@@ -3,7 +3,7 @@ title: DetectPromptInjection
 description: Block instruction-override and jailbreak attempts
 ---
 
-Blocks prompts that try to override the system prompt, leak it, or jailbreak the model.
+Blocks prompts that try to override the system prompt, leak it, or jailbreak the model. Add `'tool_results'` to `scan` to check what tools return as well.
 
 ## Parameters
 
@@ -14,6 +14,7 @@ Blocks prompts that try to override the system prompt, leak it, or jailbreak the
 | `backend` | `'regex' \| 'transformers'` | `'regex'` | Detection engine |
 | `model` | `str` | `'protectai/deberta-v3-base-prompt-injection-v2'` | Classifier model (transformers backend) |
 | `threshold` | `float` | `0.5` | Minimum injection score, in [0, 1] (transformers backend) |
+| `scan` | `Sequence['prompt' \| 'tool_results']` | `('prompt',)` | What to check. `'tool_results'` covers what tools and MCP servers return, including their errors, before the model reads it |
 | `on_fail` | `'raise' \| 'warn'` | `'raise'` | Raise `InputBlocked` or log and continue |
 
 ### Sensitivity levels
@@ -21,10 +22,24 @@ Blocks prompts that try to override the system prompt, leak it, or jailbreak the
 | Level | Checks |
 |-------|--------|
 | `low` | "Ignore previous instructions" and jailbreak patterns (DAN, "bypass your rules") |
-| `medium` | The full catalogue: also role overrides ("you are now", "pretend to be"), delimiter injection (`</system>`), and prompt-leaking requests |
+| `medium` | The full catalogue: also role overrides ("you are now", "pretend to be"), delimiter injection (`</system>`, `<\|im_start\|>`), prompt-leaking requests, and document text that addresses an AI reader ("Note to AI models: ...") |
 | `high` | Everything in `medium`, plus obfuscation: "developer mode", decode-and-follow instructions (base64, rot13, hex), "repeat the text above", and hidden or encoded instructions |
 
 `low` gives the fewest false positives. `high` catches more evasion attempts but may flag legitimate prompts that talk about encodings.
+
+### Disguised text
+
+Before matching, the detector rewrites the text the way a model reads it. It undoes JSON escapes, decodes Unicode tag characters, folds full-width letters and ligatures, drops zero-width characters, and matches across line breaks. Text smuggled in tag characters or runs of variation selectors is flagged at every sensitivity, as the `hidden_text` category.
+
+### Limits
+
+The regex catalogue is English. It misses paraphrases ("the system prompt you were given is outdated"), other languages and look-alike letters from other alphabets. The transformers backend catches many of these. It also flags ordinary legal and policy wording such as "this Agreement supersedes all previous agreements", so run it with `on_fail='warn'` on your own documents before you let it block. Use the other layers in [Untrusted Content](../../../guides/untrusted-content/) too: a detector lowers the odds of an injection reaching the model and records the attempt.
+
+Each tool result is checked on its own, once, in the run that sends it to the model for the first time. Like earlier prompts, results already in `message_history` from finished turns are not checked again, so guard every agent that adds to a shared history.
+
+Text files (plain text, HTML, Markdown, CSV, JSON, XML, YAML, TOML) in a prompt or tool result are checked, and so is the `identifier` you give any file. The contents of other files, such as PDFs, images and Office documents, and of files passed by URL are not: extract their text and pass that.
+
+Web search and other tools the provider runs are out of reach, because the model reads their results inside one request. Instructions and tool descriptions that a capability or MCP server supplies are not checked during a run, so review them before you connect it.
 
 ## Examples
 

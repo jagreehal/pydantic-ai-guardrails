@@ -64,3 +64,4 @@ docs-site/node_modules/
 
 # Local test-run reports
 .executable-stories/
+.hypothesis/

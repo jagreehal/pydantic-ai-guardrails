@@ -1,9 +1,9 @@
 ---
 title: OpenTelemetry & Logfire
-description: Trace every guardrail check with OpenTelemetry spans
+description: Trace and count every guardrail decision with OpenTelemetry
 ---
 
-Every guardrail check emits an OpenTelemetry span. There is no library-specific telemetry API to configure: if your process has an OTel tracer provider, the spans are exported. If it does not, they are no-ops.
+Every guardrail check emits an OpenTelemetry span and adds to a counter. There is no library-specific telemetry API to configure: the library uses the global tracer and meter providers. Without an SDK, both are no-ops.
 
 ## Span shape
 
@@ -12,10 +12,14 @@ Every guardrail check emits an OpenTelemetry span. There is no library-specific 
 | Span name | `guardrail <Name>`, e.g. `guardrail DetectPII`, or the `label` of a custom guardrail |
 | `guardrail.name` | `DetectPII` |
 | `guardrail.decision` | `pass`, `block`, `retry`, `warn` or `redact` |
+| `guardrail.target` | What was checked: `input`, `output`, `tool_call`, `tool_result` or `model_request` |
+| `guardrail.categories` | What was detected, e.g. `["ssn"]` or `["ignore_instructions", "hidden_text"]` |
+| `gen_ai.agent.name`, `gen_ai.conversation.id`, `gen_ai.tool.name` | When known, under the names Pydantic AI uses |
+| `error.type` | The exception class when a guardrail raises (e.g. `InputBlocked`) |
 | `guardrail.reason` | The failure reason. Only recorded when `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1` is set |
 | `guardrail.exception_type` | When a guardrail raises with reasons disabled: the exception class name only (e.g. `InputBlocked`) |
 
-`guardrail.name` and `guardrail.decision` are always recorded. `guardrail.reason` is off by default because reasons can quote user content (a matched keyword, a detected email). With reasons off, a raised guardrail exception sets the span status to `ERROR` but records no exception event, stacktrace or status description, since the exception message contains the reason. Exception messages leave the reason out too (`InputBlocked: input blocked (reason on .reason)`), because pydantic-ai records them on its own agent span even with content recording off. The reason is always on `.reason` in code. Retry reasons are different: they are feedback the model needs, so pydantic-ai records them as conversation content (`gen_ai.input.messages`, retried tool spans) whenever its content recording is on, the default, alongside the prompt itself. To keep them out of the trace, turn content recording off: `Agent(..., capabilities=[Instrumentation(InstrumentationSettings(include_content=False)), ...])` or `logfire.instrument_pydantic_ai(include_content=False)`. Turn reasons on where your trace backend is allowed to hold that data:
+`guardrail.name`, `guardrail.target` and `guardrail.decision` are always recorded. Categories are fixed names, so they are safe to record with reasons off. `guardrail.reason` is off by default because reasons can quote user content (a matched keyword, a detected email). With reasons off, a raised guardrail exception sets the span status to `ERROR` but records no exception event, stacktrace or status description, since the exception message contains the reason. Exception messages leave the reason out too (`InputBlocked: input blocked (reason on .reason)`), because pydantic-ai records them on its own agent span even with content recording off. The reason is always on `.reason` in code. Retry reasons are different: they are feedback the model needs, so pydantic-ai records them as conversation content (`gen_ai.input.messages`, retried tool spans) whenever its content recording is on, the default, alongside the prompt itself. To keep them out of the trace, turn content recording off: `Agent(..., capabilities=[Instrumentation(InstrumentationSettings(include_content=False)), ...])` or `logfire.instrument_pydantic_ai(include_content=False)`. Turn reasons on where your trace backend is allowed to hold that data:
 
 ```bash
 export PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1
@@ -24,6 +28,16 @@ export PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1
 `decision` tells you what happened: `block` for `InputBlocked`, `OutputBlocked`, `BudgetExceeded`, `ToolDenied` and `GuardrailFailed`; `retry` for `ModelRetry`; `warn` for `on_fail='warn'`; `redact` when `RedactSecrets` rewrote the output.
 
 The spans use `opentelemetry-api`, which Pydantic AI already depends on, and are created inside the current context, so they nest under the agent run span.
+
+## Metric
+
+`guardrail.decisions` counts decisions, with `guardrail.name`, `guardrail.target`, `guardrail.decision`, `gen_ai.agent.name` and `gen_ai.tool.name`. It counts each check whether or not the trace is sampled, so use it for alerts:
+
+- `guardrail.decision = block` and `guardrail.name = DetectPromptInjection` rising: someone is probing the agent.
+- `guardrail.target = tool_result` blocked: a tool or MCP server returned an injection. `gen_ai.tool.name` says which one. It is `_OTHER` when the model called a tool the agent doesn't have.
+- `guardrail.decision = error`: a check could not run.
+
+`LimitCost` and `RestrictTools` record a decision when they act, so they have no `pass` count for ordinary requests.
 
 ## Logfire
 
@@ -76,8 +90,8 @@ except InputBlocked:
 # (add guardrail.reason by setting PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1)
 ```
 
-Swap `ConsoleSpanExporter` for an OTLP exporter to send spans to Jaeger, Honeycomb, Datadog, Grafana Tempo or any OTLP backend. Add `Agent(..., instrument=True)` or `Agent.instrument_all()` to get Pydantic AI's own run and model spans as parents.
+Set a `MeterProvider` the same way to export the counter. Swap `ConsoleSpanExporter` for an OTLP exporter to send spans to Jaeger, Honeycomb, Datadog, Grafana Tempo or any OTLP backend. Add `Agent(..., instrument=True)` or `Agent.instrument_all()` to get Pydantic AI's own run and model spans as parents.
 
 ## Logs
 
-Warnings (`on_fail='warn'`, `AsyncGuardrail(mode='monitoring')`, `LlmJudge(on_error='allow')`) also go to the standard `pydantic_ai_guardrails` logger.
+Warnings (`on_fail='warn'`, `AsyncGuardrail(mode='monitoring')`, `LlmJudge(on_error='allow')`) also go to the standard `pydantic_ai_guardrails` logger. The log line names the guardrail and the categories it found. It includes the reason only with `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`, since many setups export logs too.

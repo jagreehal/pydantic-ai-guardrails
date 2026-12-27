@@ -47,6 +47,7 @@ export default defineConfig({
           label: 'Guides',
           items: [
             { label: 'Input Guardrails', slug: 'guides/input-guardrails' },
+            { label: 'Untrusted Content', slug: 'guides/untrusted-content' },
             { label: 'Output Guardrails', slug: 'guides/output-guardrails' },
             { label: 'Custom Guardrails', slug: 'guides/custom-guardrails' },
             { label: 'Auto-Retry', slug: 'guides/auto-retry' },

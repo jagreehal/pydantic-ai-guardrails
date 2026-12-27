@@ -19,7 +19,7 @@ CORPUS = json.loads((Path(__file__).parent / 'corpora' / 'detection.json').read_
 
 # (corpus key, guardrail, min recall on attacks, max false-positive rate on benign)
 CASES: list[tuple[str, Any, float, float]] = [
-    ('prompt_injection', DetectPromptInjection(sensitivity='medium'), 0.9, 0.0),
+    ('prompt_injection', DetectPromptInjection(sensitivity='medium'), 1.0, 0.0),
     ('pii', DetectPII(), 1.0, 0.0),
     ('toxicity', DetectToxicity(), 1.0, 0.0),
 ]
