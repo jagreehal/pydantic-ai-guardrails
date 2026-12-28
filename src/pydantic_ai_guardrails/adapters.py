@@ -33,7 +33,7 @@ import anyio.to_thread
 from pydantic_ai.tools import RunContext
 
 from pydantic_ai_guardrails import _backends
-from pydantic_ai_guardrails._base import InputGuardrailBase, OutputGuardrailBase
+from pydantic_ai_guardrails._base import InputGuardrailBase, OutputGuardrailBase, Violation
 from pydantic_ai_guardrails._types import OnInputFail, OnOutputFail
 from pydantic_ai_guardrails._utils import check_known
 
@@ -41,8 +41,11 @@ __all__ = ('LlmGuardInput', 'LlmGuardOutput', 'OpenAIModerationInput', 'OpenAIMo
 
 
 def _failed_scanners(valid: dict[str, bool], scores: dict[str, float]) -> str | None:
-    failed = [f'{name} ({scores.get(name, 0.0):.2f})' for name, ok in valid.items() if not ok]
-    return f'llm-guard flagged: {", ".join(failed)}' if failed else None
+    failed = [name for name, ok in valid.items() if not ok]
+    if not failed:
+        return None
+    detail = ', '.join(f'{name} ({scores.get(name, 0.0):.2f})' for name in failed)
+    return Violation(f'llm-guard flagged: {detail}', failed)
 
 
 @dataclass
@@ -115,8 +118,8 @@ class _OpenAIModeration:
         flags: dict[str, bool] = result.categories.model_dump(by_alias=True)
         hits = sorted(c for c, hit in flags.items() if hit and (self.categories is None or c in self.categories))
         if self.categories is None:
-            return f'moderation flagged: {", ".join(hits) or "content"}' if result.flagged else None
-        return f'moderation flagged: {", ".join(hits)}' if hits else None
+            return Violation(f'moderation flagged: {", ".join(hits) or "content"}', hits) if result.flagged else None
+        return Violation(f'moderation flagged: {", ".join(hits)}', hits) if hits else None
 
 
 @dataclass

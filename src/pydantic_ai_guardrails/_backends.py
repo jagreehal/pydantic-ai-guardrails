@@ -119,7 +119,8 @@ def _injection_classifier(model: str) -> Any:
 _TOKEN_OVERLAP = 64
 _SENTENCE_WINDOW = 128
 _FALLBACK_MAX_LEN = 512  # tokenizers report a huge sentinel when the limit is unknown
-_SENTENCE_SPLIT = re.compile(r'(?<=[.!?:])\s+|\n{2,}')  # sentence ends and paragraph breaks
+# Sentence ends, blank lines (which may hold spaces), page breaks and paragraph separators.
+_SENTENCE_SPLIT = re.compile(r'(?<=[.!?:])\s+|\n\s*\n|[\f\u2029]')
 
 
 class WindowTooLong(Exception):

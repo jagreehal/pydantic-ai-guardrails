@@ -26,7 +26,7 @@ result = await agent.run('Plan a trip to Lisbon')
 pip install pydantic-ai-guardrails
 ```
 
-Requires Python 3.11+ and `pydantic-ai>=2.66.0` (which itself needs Python 3.11). Every built-in works with no extra dependencies (regex detectors). Optional extras add ML backends and file formats:
+Requires Python 3.11+ and `pydantic-ai>=2.84.0` (which itself needs Python 3.11). Every built-in works with no extra dependencies (regex detectors). Optional extras add ML backends and file formats:
 
 | Extra | Enables |
 |-------|---------|
@@ -74,7 +74,7 @@ Import every guardrail from the package root.
 | Guardrail | Blocks when |
 |-----------|-------------|
 | `DetectPII(types=, backend=)` | The prompt contains an email, phone, SSN, credit card, or IP address |
-| `DetectPromptInjection(sensitivity=, backend=)` | The prompt matches injection or jailbreak patterns (or a classifier flags it) |
+| `DetectPromptInjection(sensitivity=, backend=, scan=)` | The prompt, or a tool result with `scan=['prompt', 'tool_results']`, matches injection or jailbreak patterns (or a classifier flags it) |
 | `DetectToxicity(categories=, backend=)` | The prompt contains profanity, hate, threats, or attacks |
 | `BlockKeywords(keywords, ...)` | The prompt contains a blocked keyword |
 | `LimitInputLength(max_chars=, max_tokens=)` | The prompt exceeds a character or token budget |
@@ -108,6 +108,19 @@ Import every guardrail from the package root.
 `pydantic_ai_guardrails.adapters` wraps external scanners as guardrails: `LlmGuardInput` / `LlmGuardOutput` (llm-guard scanners) and `OpenAIModerationInput` / `OpenAIModerationOutput` (OpenAI moderation, optionally limited to `categories=`).
 
 Unknown option names (a PII type, secret pattern, toxicity category, backend) raise `ValueError` when the guardrail is constructed, so typos surface at startup.
+
+## Untrusted content
+
+Documents, web pages, emails and MCP results can carry instructions written by an attacker. Check them before the model reads them:
+
+```python
+agent = Agent(
+    'openai:gpt-4o',
+    capabilities=[DetectPromptInjection(scan=['prompt', 'tool_results'])],
+)
+```
+
+The detector reads text the way the model does: it decodes Unicode tag characters, folds full-width letters, and removes zero-width characters before matching. Detection is one layer. The [untrusted content guide](https://jagreehal.github.io/pydantic-ai-guardrails/guides/untrusted-content/) adds framing, tool limits and output checks.
 
 ## MCP tool policy
 
@@ -218,7 +231,7 @@ Entries that take callables (`InputGuardrail`, `OutputGuardrail`, `ValidateToolA
 
 ## Observability
 
-Every guardrail check emits an OpenTelemetry span, `guardrail <Name>`, with `guardrail.decision` (`pass`, `block`, `retry`, `warn`, `redact`). Reasons can quote user content, so they stay out of telemetry unless you set `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`. That covers `guardrail.reason`, exception events, and exception messages (`e.reason` always has it in code). Retry reasons are model feedback, so pydantic-ai records them as conversation content; instrument with `include_content=False` to keep content out of traces. The spans nest inside pydantic-ai's own agent trace, so with Logfire there is nothing extra to set up:
+Every guardrail check emits an OpenTelemetry span, `guardrail <Name>`, with `guardrail.decision` (`pass`, `block`, `retry`, `warn`, `redact`), what was checked (`guardrail.target`) and what was found (`guardrail.categories`, e.g. `jailbreak` or `ssn`). The `guardrail.decisions` counter records the same decisions as a metric, so you can alert on blocks when traces are sampled. Reasons can quote user content, so they stay out of telemetry unless you set `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`. That covers `guardrail.reason`, exception events, and exception messages (`e.reason` always has it in code). Retry reasons are model feedback, so pydantic-ai records them as conversation content; instrument with `include_content=False` to keep content out of traces. The spans nest inside pydantic-ai's own agent trace, so with Logfire there is nothing extra to set up:
 
 ```python
 import logfire
@@ -227,7 +240,7 @@ logfire.configure()
 logfire.instrument_pydantic_ai()
 ```
 
-Any other OpenTelemetry SDK works the same way.
+Any other OpenTelemetry setup works the same way: the library uses the global tracer and meter providers.
 
 For an audit trail (SIEM, compliance), attach a handler to the `pydantic_ai_guardrails.audit` logger. Each guardrail decision becomes one JSON line with timestamp, guardrail, decision, run and trace IDs (reason only with the opt-in above):
 

@@ -12,7 +12,7 @@ logging.getLogger('pydantic_ai_guardrails.audit').addHandler(logging.FileHandler
 ```
 
 ```json
-{"timestamp": "2026-11-08T18:40:12.481Z", "guardrail": "DetectPII", "decision": "block", "run_id": "0193…", "trace_id": "4bf9…", "span_id": "00f0…"}
+{"timestamp": "2026-11-08T18:40:12.481Z", "guardrail": "DetectPII", "decision": "block", "run_id": "0193…", "trace_id": "4bf9…", "span_id": "00f0…", "target": "input", "agent": "support", "conversation_id": "0193…", "categories": ["ssn"]}
 ```
 
 | Field | Value |
@@ -22,7 +22,22 @@ logging.getLogger('pydantic_ai_guardrails.audit').addHandler(logging.FileHandler
 | `decision` | `pass`, `block`, `retry`, `warn`, `redact`, or `error` when the check itself raised |
 | `run_id` | The pydantic-ai run |
 | `trace_id`, `span_id` | Correlate with the [OpenTelemetry trace](../opentelemetry/), when an SDK is configured |
+| `target` | `input`, `output`, `tool_call`, `tool_result` or `model_request` |
+| `agent`, `conversation_id`, `tool` | When known |
+| `categories` | What was detected, e.g. `["jailbreak"]`. Fixed names, never user content |
 | `exception_type` | For `error` decisions |
 | `reason` | Only with `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`, because reasons can quote user content |
 
 Any `logging.Handler` works, for example a `SysLogHandler`, a queue handler, or your log shipper's handler.
+
+## Send it through OpenTelemetry logs
+
+If your OpenTelemetry setup already captures the root logger, let the audit records propagate to it:
+
+```python
+import logging
+
+logging.getLogger('pydantic_ai_guardrails.audit').propagate = True
+```
+
+Your console handlers will print the records too.

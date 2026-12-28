@@ -30,6 +30,7 @@ from pydantic_ai_guardrails._base import (
     InputGuardrailBase,
     OutputGuardrail,
     OutputGuardrailBase,
+    Violation,
 )
 from pydantic_ai_guardrails._cost import LimitCost
 from pydantic_ai_guardrails._exceptions import (
@@ -91,6 +92,7 @@ __all__ = (
     # Base classes (subclass to build your own built-in)
     'InputGuardrailBase',
     'OutputGuardrailBase',
+    'Violation',
     # Input guardrails
     'DetectPII',
     'DetectPromptInjection',

@@ -116,6 +116,6 @@ class LimitCost(GuardrailCapability):
         if reason is None:
             return request_context
         # Spans only for violations; LimitCost runs before every model request.
-        with guardrail_span(self.name, ctx) as span:
+        with guardrail_span(self.name, ctx, target='model_request') as span:
             span.record('block', reason)
             raise BudgetExceeded(reason)

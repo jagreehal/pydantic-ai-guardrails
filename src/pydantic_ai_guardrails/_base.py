@@ -15,17 +15,30 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.messages import (
+    CapabilityPart,
+    CompactionPart,
+    InstructionDeltaPart,
+    ModelMessage,
+    ModelRequestPart,
+    ModelResponse,
+    RetryFeedbackPart,
+    RetryPromptPart,
+    SpeechPart,
+    UserPromptPart,
+)
 from pydantic_ai.tools import RunContext
 
+from pydantic_ai_guardrails.__version__ import __version__
 from pydantic_ai_guardrails._exceptions import InputBlocked, OutputBlocked
 from pydantic_ai_guardrails._types import (
     ContextGuardFunc,
@@ -35,10 +48,15 @@ from pydantic_ai_guardrails._types import (
     OutputCheckFunc,
     OutputContextCheckFunc,
 )
-from pydantic_ai_guardrails._utils import maybe_await, trace_reasons
+from pydantic_ai_guardrails._utils import loggable, maybe_await, text_of, trace_reasons
 
 logger = logging.getLogger('pydantic_ai_guardrails')
-_tracer = trace.get_tracer('pydantic_ai_guardrails')
+_tracer = trace.get_tracer('pydantic_ai_guardrails', __version__)
+_decisions = metrics.get_meter('pydantic_ai_guardrails', __version__).create_counter(
+    'guardrail.decisions',
+    unit='{decision}',
+    description='Guardrail decisions, by guardrail, decision and what was checked.',
+)
 
 #: One JSON object per guardrail decision, for SIEM / compliance export. Silent
 #: until you attach a handler; a plain FileHandler produces JSON Lines:
@@ -48,6 +66,24 @@ audit_logger.setLevel(logging.INFO)
 audit_logger.propagate = False  # keep JSON records out of the application's own logs
 
 Decision = Literal['pass', 'block', 'retry', 'warn', 'redact', 'error']
+Target = Literal['input', 'output', 'tool_call', 'tool_result', 'model_request']
+
+
+class Violation(str):
+    """A violation reason that also names what was detected.
+
+    Return one from ``check`` in place of a plain ``str``. ``categories`` go on the
+    span and audit record even when reasons are withheld, so use fixed names
+    (``'jailbreak'``, ``'ssn'``), never text taken from the prompt or output.
+    """
+
+    categories: tuple[str, ...]
+
+    def __new__(cls, reason: str, categories: Iterable[str] = ()) -> Violation:
+        violation = super().__new__(cls, reason)
+        violation.categories = tuple(categories)
+        return violation
+
 
 __all__ = (
     'GuardrailCapability',
@@ -55,22 +91,43 @@ __all__ = (
     'OutputGuardrailBase',
     'InputGuardrail',
     'OutputGuardrail',
+    'Violation',
     'normalize_check_result',
     'guardrail_span',
 )
 
 
+#: Audit record field -> the span attribute it repeats.
+_AUDIT_FIELDS = {
+    'target': 'guardrail.target',
+    'agent': 'gen_ai.agent.name',
+    'conversation_id': 'gen_ai.conversation.id',
+    'tool': 'gen_ai.tool.name',
+}
+
+
 class _Span:
-    def __init__(self, span: trace.Span, name: str, run_id: str | None, trace_reasons: bool) -> None:
+    def __init__(
+        self, span: trace.Span, name: str, run_id: str | None, trace_reasons: bool, attributes: dict[str, str]
+    ) -> None:
         self._span = span
         self._name = name
         self._run_id = run_id
+        self._attributes = attributes
         self._trace_reasons = trace_reasons
         self.recorded = False
 
     def record(self, decision: Decision, reason: str | None = None, exception_type: str | None = None) -> None:
         self.recorded = True
         self._span.set_attribute('guardrail.decision', decision)
+        categories = getattr(reason, 'categories', ())
+        if categories:
+            self._span.set_attribute('guardrail.categories', categories)
+        # Conversation IDs are unbounded, so they stay off the metric.
+        _decisions.add(
+            1,
+            {k: v for k, v in self._attributes.items() if k != 'gen_ai.conversation.id'} | {'guardrail.decision': decision},
+        )
         if reason is not None and self._trace_reasons:
             self._span.set_attribute('guardrail.reason', reason)
         if audit_logger.hasHandlers():
@@ -83,6 +140,11 @@ class _Span:
                 'trace_id': format(span_ctx.trace_id, '032x') if span_ctx.is_valid else None,
                 'span_id': format(span_ctx.span_id, '016x') if span_ctx.is_valid else None,
             }
+            for key, attribute in _AUDIT_FIELDS.items():
+                if attribute in self._attributes:
+                    entry[key] = self._attributes[attribute]
+            if categories:
+                entry['categories'] = list(categories)
             if exception_type is not None:
                 entry['exception_type'] = exception_type
             if reason is not None and self._trace_reasons:
@@ -91,31 +153,44 @@ class _Span:
 
 
 @contextmanager
-def guardrail_span(name: str, ctx: RunContext[Any] | None = None) -> Iterator[_Span]:
+def guardrail_span(
+    name: str, ctx: RunContext[Any] | None = None, *, target: Target, tool_name: str | None = None
+) -> Iterator[_Span]:
     """Open an OpenTelemetry span ``guardrail <name>`` around one guardrail check.
 
     Uses the global tracer provider, so the span shows up nested in pydantic-ai's
     own agent trace (Logfire, or any OTel SDK). It is a no-op without an SDK.
+    Each decision also adds one to the ``guardrail.decisions`` counter, which
+    counts every check even when the trace is sampled out.
     ``guardrail.reason`` is recorded only when
     ``PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1``, since reasons may contain user content.
     Every decision is also written to :data:`audit_logger` (same reason rule).
     """
     reasons = trace_reasons()
+    candidates = {
+        'guardrail.name': name,
+        'guardrail.target': target,
+        'gen_ai.agent.name': getattr(getattr(ctx, 'agent', None), 'name', None),
+        'gen_ai.conversation.id': getattr(ctx, 'conversation_id', None),
+        'gen_ai.tool.name': tool_name,
+    }
+    attributes = {k: v for k, v in candidates.items() if v is not None}
     # Guardrail exceptions carry the reason in their message, and OTel's automatic
     # exception recording would copy it into an event and the status description.
     # Unless reasons are enabled, record only the exception type.
     with _tracer.start_as_current_span(
         f'guardrail {name}',
-        attributes={'guardrail.name': name},
+        attributes=attributes,
         record_exception=reasons,
         set_status_on_exception=reasons,
     ) as span:
-        wrapper = _Span(span, name, getattr(ctx, 'run_id', None), reasons)
+        wrapper = _Span(span, name, getattr(ctx, 'run_id', None), reasons, attributes)
         try:
             yield wrapper
         except BaseException as exc:
             if not wrapper.recorded:  # the check itself errored (e.g. a judge or key function)
                 wrapper.record('error', exception_type=type(exc).__name__)
+            span.set_attribute('error.type', type(exc).__name__)
             if not reasons:
                 span.set_attribute('guardrail.exception_type', type(exc).__name__)
                 span.set_status(trace.StatusCode.ERROR)
@@ -158,6 +233,43 @@ def normalize_check_result(result: Any, *, default_reason: str) -> str | None:
     return None if result else default_reason
 
 
+def pending_parts(messages: Sequence[ModelMessage]) -> tuple[list[ModelRequestPart], ModelResponse | None]:
+    """The parts the model has yet to answer, and the last response it gave.
+
+    Requests with no response between them reach the model as one.
+    """
+    parts: list[ModelRequestPart] = []
+    for message in reversed(messages):
+        if isinstance(message, ModelResponse):
+            return parts, message
+        parts[:0] = message.parts
+    return parts, None
+
+
+def _prompt_text(ctx: RunContext[Any]) -> str | None:
+    """The user text this run starts from, or ``None`` if there is none.
+
+    Without a ``prompt`` argument the run answers the end of ``message_history``,
+    which is how the UI adapters pass the user's message.
+    """
+    if ctx.prompt is not None:
+        return text_of(ctx.prompt)
+    prompts: list[str] = []
+    for part in pending_parts(ctx.messages)[0]:
+        if isinstance(part, (UserPromptPart, RetryFeedbackPart, CompactionPart)) or (
+            isinstance(part, RetryPromptPart) and not part.tool_name
+        ):
+            prompts.append(text_of(part.content))
+        elif isinstance(part, CapabilityPart) and part.source.authority != 'operator':
+            # A client's system prompt arrives this way once it has been sanitized.
+            prompts.append(text_of(part))
+        elif isinstance(part, InstructionDeltaPart) and part.authority != 'operator':
+            prompts.append(text_of(part.content))
+        elif isinstance(part, SpeechPart) and part.transcript:
+            prompts.append(part.transcript)
+    return '\n'.join(prompts) if prompts else None
+
+
 class InputGuardrailBase(GuardrailCapability):
     """Base for guardrails that validate the user prompt before the run starts.
 
@@ -171,11 +283,13 @@ class InputGuardrailBase(GuardrailCapability):
         raise NotImplementedError
 
     async def before_run(self, ctx: RunContext[Any]) -> None:
-        prompt = ctx.prompt
-        if prompt is None:
-            return
-        text = prompt if isinstance(prompt, str) else str(prompt)
-        with guardrail_span(self.name, ctx) as span:
+        text = _prompt_text(ctx)
+        if text is not None:
+            await self._guard(ctx, text, 'input')
+
+    async def _guard(self, ctx: RunContext[Any], text: str, target: Target, tool_name: str | None = None) -> None:
+        """Check *text* and apply ``on_fail``."""
+        with guardrail_span(self.name, ctx, target=target, tool_name=tool_name) as span:
             reason = await self.check(ctx, text)
             if reason is None:
                 span.record('pass')
@@ -183,7 +297,7 @@ class InputGuardrailBase(GuardrailCapability):
             message = f'{self.name}: {reason}'
             if self.on_fail == 'warn':
                 span.record('warn', reason)
-                logger.warning(message)
+                logger.warning('%s: %s', self.name, loggable(reason))
                 return
             span.record('block', reason)
             raise InputBlocked(message, guardrail=self.name, reason=reason)
@@ -220,7 +334,7 @@ class OutputGuardrailBase(GuardrailCapability):
 
         text = output if isinstance(output, str) else str(output)
 
-        with guardrail_span(self.name, ctx) as span:
+        with guardrail_span(self.name, ctx, target='output') as span:
             rewritten = await self.transform(ctx, output, text)
             if rewritten is not output:
                 span.record('redact')
@@ -234,7 +348,7 @@ class OutputGuardrailBase(GuardrailCapability):
             message = f'{self.name}: {reason}'
             if self.on_fail == 'warn':
                 span.record('warn', reason)
-                logger.warning(message)
+                logger.warning('%s: %s', self.name, loggable(reason))
                 return output
             if self.on_fail == 'retry':
                 span.record('retry', reason)

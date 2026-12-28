@@ -30,7 +30,7 @@ A guardrail hooks into Pydantic AI's run lifecycle:
 | Stage | Hook | Used by |
 |-------|------|---------|
 | Before the run | `before_run` | input guardrails |
-| Before each model request | `before_model_request` | `LimitCost` |
+| Before each model request | `before_model_request` | `LimitCost`, `DetectPromptInjection` with `'tool_results'` in `scan` |
 | Around each model request | `wrap_model_request` | `AsyncGuardrail` |
 | Tool preparation | `prepare_tools` | `RestrictTools` |
 | Before a tool runs | `before_tool_execute` | `RestrictTools`, `ValidateToolArgs` |
@@ -70,10 +70,10 @@ Blocks prompts that contain any of the configured PII types. `backend='presidio'
 ```python
 DetectPromptInjection(sensitivity='medium', extra_patterns=(), backend='regex',
                       model='protectai/deberta-v3-base-prompt-injection-v2', threshold=0.5,
-                      granularity='sentence', on_fail='raise')
+                      granularity='sentence', on_fail='raise', scan=('prompt',))
 ```
 
-Blocks injection and jailbreak attempts. `sensitivity='low'` checks only blatant ignore-instructions and jailbreak patterns, `'medium'` the full catalogue, and `'high'` adds obfuscation patterns (developer mode, decode-and-follow, "repeat the text above") that are likelier to hit benign text. `extra_patterns` adds your own regexes.
+Blocks injection and jailbreak attempts. `scan` picks what to check: `'prompt'`, `'tool_results'` (what tools and MCP servers return, before the model reads it), or both. `sensitivity='low'` checks only blatant ignore-instructions and jailbreak patterns, `'medium'` the full catalogue, and `'high'` adds obfuscation patterns (developer mode, decode-and-follow, "repeat the text above") that are likelier to hit benign text. `extra_patterns` adds your own regexes.
 
 `backend='transformers'` adds a Hugging Face classifier (`[prompt-injection]` extra, installs `transformers[torch]`) that blocks when its injection probability is at least `threshold`. The regex catalogue for `sensitivity` still runs alongside it. `granularity` controls what the classifier sees. `'sentence'` (default) classifies every sentence, every run of three adjacent sentences and full-context windows, splits long pieces into 128-token windows, and takes the highest score. It finds short injections inside long prompts and may flag code snippets. `'window'` classifies overlapping full-context windows only, which suits code-heavy prompts. A segment that would still be truncated blocks the prompt.
 
@@ -348,7 +348,13 @@ Every guardrail check runs inside a span named `guardrail <Name>` with attribute
 |-----------|-------|
 | `guardrail.name` | e.g. `DetectPII` |
 | `guardrail.decision` | `pass`, `block`, `retry`, `warn`, or `redact` |
+| `guardrail.target` | `input`, `output`, `tool_call`, `tool_result`, or `model_request` |
+| `guardrail.categories` | what was detected, e.g. `["ssn"]`; fixed names, never user content |
+| `gen_ai.agent.name`, `gen_ai.conversation.id`, `gen_ai.tool.name` | when known |
+| `error.type` | the exception class, when a guardrail raises |
 | `guardrail.reason` | the violation reason; only when `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`, because reasons can quote user content |
+
+The `guardrail.decisions` counter records the same decisions as a metric, by guardrail, target, decision, agent and tool.
 
 Spans use `opentelemetry-api` (already a pydantic-ai dependency) and the global tracer provider, so they nest inside pydantic-ai's own agent spans. With Logfire:
 
@@ -367,7 +373,7 @@ Without a configured SDK the spans are no-ops. `LimitCost` emits a span only whe
 
 ## Audit log
 
-Every guardrail decision is also logged as one JSON object on the `pydantic_ai_guardrails.audit` logger: `timestamp` (UTC), `guardrail`, `decision` (`pass`, `block`, `retry`, `warn`, `redact`, or `error` when the check itself raised), `run_id`, `trace_id`, `span_id`, plus `exception_type` for errors and `reason` only with `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`. The logger doesn't propagate and is silent until you attach a handler. A plain `FileHandler` writes JSON Lines:
+Every guardrail decision is also logged as one JSON object on the `pydantic_ai_guardrails.audit` logger: `timestamp` (UTC), `guardrail`, `decision` (`pass`, `block`, `retry`, `warn`, `redact`, or `error` when the check itself raised), `target`, `run_id`, `trace_id`, `span_id`, plus `agent`, `conversation_id`, `tool` and `categories` when known, `exception_type` for errors and `reason` only with `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1`. The logger doesn't propagate and is silent until you attach a handler. A plain `FileHandler` writes JSON Lines:
 
 ```python
 logging.getLogger('pydantic_ai_guardrails.audit').addHandler(logging.FileHandler('guardrails-audit.jsonl'))

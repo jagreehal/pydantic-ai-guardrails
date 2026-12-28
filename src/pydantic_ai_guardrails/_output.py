@@ -35,7 +35,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import RunContext
 
 from pydantic_ai_guardrails import _backends
-from pydantic_ai_guardrails._base import OutputGuardrailBase, guardrail_span, logger
+from pydantic_ai_guardrails._base import OutputGuardrailBase, Violation, guardrail_span, logger
 from pydantic_ai_guardrails._exceptions import GuardrailFailed
 from pydantic_ai_guardrails._types import OnOutputFail
 from pydantic_ai_guardrails._utils import check_known, check_unit_interval, maybe_await, trace_reasons
@@ -287,7 +287,7 @@ class _RedactingModel(WrapperModel):
             yield stream
         if redactor.redacted:
             # Redaction happened here, before the final transform could see it.
-            with guardrail_span(self._guard.name, run_context) as span:
+            with guardrail_span(self._guard.name, run_context, target='output') as span:
                 span.record('redact')
 
 
@@ -381,7 +381,7 @@ class RedactSecrets(OutputGuardrailBase):
         async for event in redactor.events(stream):
             yield event
         if redactor.redacted:
-            with guardrail_span(self.name, ctx) as span:
+            with guardrail_span(self.name, ctx, target='output') as span:
                 span.record('redact')
 
 
@@ -515,7 +515,7 @@ class FilterToxicity(OutputGuardrailBase):
                 if any(p.search(text) for p in patterns)
             ]
         if detected:
-            return f'toxic content: {", ".join(detected)}'
+            return Violation(f'toxic content: {", ".join(detected)}', detected)
         return None
 
 
@@ -729,7 +729,8 @@ class LlmJudge(OutputGuardrailBase):
             judgment = (await judge.run('\n'.join(parts))).output
         except Exception as exc:  # noqa: BLE001 - surfaced per on_error below
             if self.on_error == 'allow':
-                logger.warning('%s: judge error, allowing through (on_error="allow"): %s', self.name, exc)
+                detail = exc if trace_reasons() else type(exc).__name__
+                logger.warning('%s: judge error, allowing through (on_error="allow"): %s', self.name, detail)
                 return None
             error = GuardrailFailed(f'judge error: {exc}', guardrail=self.name)
             # The judge's own error can quote the output; keep it out of chained

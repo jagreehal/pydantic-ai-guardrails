@@ -16,6 +16,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai_guardrails._base import GuardrailCapability, guardrail_span, normalize_check_result
 from pydantic_ai_guardrails._exceptions import GuardrailFailed
 from pydantic_ai_guardrails._types import AsyncGuardFunc, GuardrailMode
+from pydantic_ai_guardrails._utils import loggable
 
 logger = logging.getLogger('pydantic_ai_guardrails')
 
@@ -52,7 +53,7 @@ class AsyncGuardrail(GuardrailCapability):
             for p in sig.parameters.values()
             if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
         ]
-        with guardrail_span(self.name, ctx) as span:
+        with guardrail_span(self.name, ctx, target='model_request') as span:
             if len(positional) >= 2:
                 result = await self.guard(ctx, messages)  # type: ignore[arg-type,call-arg]
             else:
@@ -81,7 +82,7 @@ class AsyncGuardrail(GuardrailCapability):
             response = await handler(request_context)
             reason = await self._evaluate(ctx, messages)
             if reason is not None:
-                logger.warning('%s (monitoring): %s', self.name, reason)
+                logger.warning('%s (monitoring): %s', self.name, loggable(reason))
             return response
         return await self._run_concurrent(ctx, messages, request_context, handler)
 
