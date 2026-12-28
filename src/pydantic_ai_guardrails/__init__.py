@@ -24,6 +24,7 @@ to abort or ``on_fail='warn'`` to log and continue.
 
 from __future__ import annotations
 
+from pydantic_ai_guardrails.__version__ import __version__
 from pydantic_ai_guardrails._async import AsyncGuardrail
 from pydantic_ai_guardrails._base import (
     InputGuardrail,
@@ -146,11 +147,3 @@ __all__ = (
     'ToolDenied',
     'GuardrailFailed',
 )
-
-
-def __getattr__(name: str) -> object:
-    if name == '__version__':
-        from pydantic_ai_guardrails.__version__ import __version__
-
-        return __version__
-    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
