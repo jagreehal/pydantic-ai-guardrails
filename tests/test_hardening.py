@@ -406,3 +406,9 @@ def test_secret_patterns_cover_current_formats() -> None:
     assert guard._redact('key sk-proj-' + 'Ab1_-' * 12) == 'key [REDACTED]'
     pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAK\n-----END RSA PRIVATE KEY-----'
     assert guard._redact(f'here: {pem} done') == 'here: [REDACTED] done'
+
+
+def test_version_is_a_string_not_the_submodule() -> None:
+    import pydantic_ai_guardrails
+
+    assert isinstance(pydantic_ai_guardrails.__version__, str)

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.2.0
+
+### Upgrade notes
+
+- Requires `pydantic-ai>=2.84.0`.
+- The prompt injection regex catalogue matches more phrases than 2.1. Try
+  `on_fail='warn'` on your own traffic first.
+- Warning logs name the detected categories and withhold the reason. Set
+  `PYDANTIC_AI_GUARDRAILS_TRACE_REASONS=1` to include it.
+
+### Added
+
+- `DetectPromptInjection(scan=['prompt', 'tool_results'])` checks what tools and
+  MCP servers return before the model reads it. `scan` defaults to the prompt.
+- The detector reads disguised text the way a model does: invisible Unicode,
+  full-width letters, accents and JSON escapes.
+- Input guardrails check text files, and the unanswered prompts in
+  `message_history` when you run without a prompt.
+- `guardrail.decisions` OpenTelemetry metric. Spans and audit records name the
+  target, category, agent and tool.
+- `Violation`: return one from a custom guardrail to record a category while the
+  reason stays private.
+
+### Fixed
+
+- `pydantic_ai_guardrails.__version__` is always the version string. In 2.1.0 a
+  second read returned a module.
+
+### Docs
+
+- New Untrusted Content guide: framing, detection, tool limits and source checks.
+
 ## 2.1.0
 
 ### Upgrade notes
