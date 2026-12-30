@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1
+
+- Depends on `pydantic-ai-slim`, so an install brings only the model providers
+  you choose. Install `pydantic-ai` for all of them, or a slim extra such as
+  `pydantic-ai-slim[openai]`.
+
 ## 2.2.0
 
 ### Upgrade notes

@@ -4,16 +4,16 @@ description: Install pydantic-ai-guardrails and its optional extras
 ---
 
 ```bash
-pip install pydantic-ai-guardrails
+pip install pydantic-ai pydantic-ai-guardrails
 ```
 
 or with uv:
 
 ```bash
-uv add pydantic-ai-guardrails
+uv add pydantic-ai pydantic-ai-guardrails
 ```
 
-Requires Python 3.11+ and Pydantic AI 2.84+. The core package has no extra dependencies: every built-in detector works out of the box with regex.
+Requires Python 3.11+ and Pydantic AI 2.84+. To install one model provider, swap `pydantic-ai` for a slim extra such as `"pydantic-ai-slim[openai]"`. The core package has no extra dependencies: every built-in detector works out of the box with regex.
 
 ## Optional extras
 

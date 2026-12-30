@@ -23,10 +23,10 @@ result = await agent.run('Plan a trip to Lisbon')
 ## Installation
 
 ```bash
-pip install pydantic-ai-guardrails
+pip install pydantic-ai pydantic-ai-guardrails
 ```
 
-Requires Python 3.11+ and `pydantic-ai>=2.84.0` (which itself needs Python 3.11). Every built-in works with no extra dependencies (regex detectors). Optional extras add ML backends and file formats:
+Requires Python 3.11+ and Pydantic AI 2.84+. To install one model provider, swap `pydantic-ai` for a slim extra such as `"pydantic-ai-slim[openai]"`. Every built-in works with no extra dependencies (regex detectors). Optional extras add ML backends and file formats:
 
 | Extra | Enables |
 |-------|---------|
