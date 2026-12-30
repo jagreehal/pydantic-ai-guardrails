@@ -15,7 +15,7 @@ These examples show how to compose multi-layer security using:
 ### Minimal (Native guardrails only)
 
 ```bash
-pip install pydantic-ai-guardrails
+pip install pydantic-ai pydantic-ai-guardrails
 ```
 
 ### With llm-guard

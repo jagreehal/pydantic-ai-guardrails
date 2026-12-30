@@ -5,7 +5,7 @@ A 5-minute guide to integrating llm-guard and autoevals with pydantic-ai-guardra
 ## Installation
 
 ```bash
-pip install pydantic-ai-guardrails
+pip install pydantic-ai pydantic-ai-guardrails
 pip install pydantic-ai-guardrails llm-guard      # security scanners
 pip install pydantic-ai-guardrails autoevals      # LLM evaluators
 pip install pydantic-ai-guardrails[evals]         # pydantic_evals adapters
